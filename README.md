@@ -60,7 +60,18 @@ between at any time. For example:
 On macOS, `tuisic` adds a status item (`🎵 ▶` / `🎵 ⏸`) to the system menu bar and integrates with the macOS **Control Center Now Playing** widget and media keys:
 - **Left-click** on the menu bar icon: Pause / Resume playback
 - **Right-click** (or `Ctrl` + click) on the menu bar icon: Skip to next song
-- **Control Center / Media Keys**: Displays current song title, artist, and progress bar, with support for Play/Pause, Next, Previous, and scrubbing.
+- **Control Center / Media Keys**: Displays current song title, artist, album art, and progress bar, with support for Play/Pause, Next, Previous, and scrubbing.
+
+### CLI & Background Daemon Mode
+You can start `tuisic` directly in background daemon mode without opening the TUI (controllable via the macOS Menu Bar / Control Center or Linux `playerctl`):
+```sh
+tuisic --daemon "bones imagine dragons"  # Search and play in background daemon
+tuisic -d "lofi hip hop"                 # Short flag for daemon mode
+tuisic --daemon --local                  # Play local music library in background daemon
+tuisic --daemon                          # Resume last played or trending track in background
+tuisic --stop-daemon                     # Stop the running background daemon
+tuisic --help                            # Show all CLI flags and paths
+```
 
 
 

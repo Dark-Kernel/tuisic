@@ -445,12 +445,14 @@ int main(int argc, char *argv[]) {
       std::cout
           << "tuisic v1.0.0 — TUI Online & Local Music Streaming Player\n\n"
           << "Usage:\n"
-          << "  tuisic                  Launch interactive TUI player\n"
-          << "  tuisic --help, -h       Show this help message\n"
-          << "  tuisic --version, -v    Show version information\n"
-          << "  tuisic --cmd \"<cmd>\"    Execute a CLI/AI command (e.g. \"play jazz\", \"status\")\n"
-          << "  tuisic --mcp-server     Run Model Context Protocol (MCP) server over stdio\n"
-          << "  tuisic --stop-daemon    Stop any running background tuisic daemon\n\n"
+          << "  tuisic                        Launch interactive TUI player\n"
+          << "  tuisic --daemon, -d [query]   Start in background daemon mode (plays query or recent/trending)\n"
+          << "  tuisic --daemon --local       Start background daemon playing local music library\n"
+          << "  tuisic --stop-daemon          Stop any running background tuisic daemon\n"
+          << "  tuisic --cmd \"<cmd>\"          Execute a CLI/AI command (e.g. \"play jazz\", \"status\")\n"
+          << "  tuisic --mcp-server           Run Model Context Protocol (MCP) server over stdio\n"
+          << "  tuisic --help, -h             Show this help message\n"
+          << "  tuisic --version, -v          Show version information\n\n"
           << "Keyboard Shortcuts (TUI):\n"
           << "  Space                   Play / Pause\n"
           << "  > / <                   Next / Previous track\n"
@@ -515,6 +517,114 @@ int main(int argc, char *argv[]) {
       // Discord will be initialized when user starts playing
 #endif
 
+  // Direct CLI Daemon Mode:
+  //   tuisic --daemon               (or -d: plays last recent track or trending/local)
+  //   tuisic --daemon "query"       (or -d "query": searches and plays in background)
+  //   tuisic --daemon --local       (or -d --local: plays local music in background)
+  if (argc >= 2 && argc < 6 &&
+      (std::string(argv[1]) == "--daemon" || std::string(argv[1]) == "-d")) {
+    curl_global_init(CURL_GLOBAL_ALL);
+    auto config = std::make_shared<Config>();
+    notifications::init(config.get());
+
+    std::string query_arg = "";
+    for (int i = 2; i < argc; ++i) {
+      if (!query_arg.empty()) {
+        query_arg += " ";
+      }
+      query_arg += argv[i];
+    }
+
+    Track chosen_track;
+    bool use_local_playlist = false;
+
+    if (query_arg == "--local" || query_arg == "-l" || query_arg == "local") {
+      auto local_tracks = discover_local_tracks(config->get_local_music_path());
+      if (local_tracks.empty()) {
+        std::cerr << "No local music found in "
+                  << config->get_local_music_path() << std::endl;
+        return 1;
+      }
+      chosen_track = local_tracks[0];
+      chosen_track.id = "--local";
+      use_local_playlist = true;
+    } else if (!query_arg.empty()) {
+      auto results = saavn.fetch_tracks(query_arg);
+      if (results.empty()) {
+        results = soundcloud.fetch_tracks(query_arg);
+      }
+      if (results.empty()) {
+        std::cerr << "No tracks found for query: " << query_arg << std::endl;
+        return 1;
+      }
+      chosen_track = results[0];
+    } else {
+      loadData(recently_played, favorite_tracks);
+      if (!recently_played.empty()) {
+        chosen_track = recently_played.back();
+      } else if (!favorite_tracks.empty()) {
+        chosen_track = favorite_tracks.back();
+      } else {
+        auto trending = saavn.fetch_trending();
+        if (!trending.empty()) {
+          chosen_track = trending[0];
+        } else {
+          auto local_tracks =
+              discover_local_tracks(config->get_local_music_path());
+          if (!local_tracks.empty()) {
+            chosen_track = local_tracks[0];
+            chosen_track.id = "--local";
+            use_local_playlist = true;
+          }
+        }
+      }
+      if (chosen_track.url.empty()) {
+        std::cerr << "No tracks available to start daemon. Try: tuisic --daemon \"<song name>\""
+                  << std::endl;
+        return 1;
+      }
+    }
+
+    std::cout << "🎵 Starting tuisic daemon: " << chosen_track.name << " — "
+              << chosen_track.artist << "\n"
+              << "   Stop anytime with: tuisic --stop-daemon" << std::endl;
+    notifications::send("Daemon playing: " + chosen_track.name + " - " +
+                        chosen_track.artist);
+
+    // Stop any previous daemon before spawning a new one
+    system("pkill -f 'tuisic --daemon' >/dev/null 2>&1");
+
+    pid_t pid = fork();
+    if (pid < 0) {
+      std::cerr << "Failed to fork daemon process." << std::endl;
+      return 1;
+    }
+    if (pid == 0) {
+      setsid();
+      int devnull = open("/dev/null", O_RDWR);
+      if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+        if (devnull > STDERR_FILENO) {
+          close(devnull);
+        }
+      }
+      char *daemon_args[] = {
+          argv[0],
+          const_cast<char *>("--daemon"),
+          const_cast<char *>(chosen_track.id.c_str()),
+          const_cast<char *>(chosen_track.name.c_str()),
+          const_cast<char *>(chosen_track.artist.c_str()),
+          const_cast<char *>(chosen_track.url.c_str()),
+          const_cast<char *>(chosen_track.coverImage.c_str()),
+          nullptr};
+      execvp(argv[0], daemon_args);
+      _exit(1);
+    }
+    return 0;
+  }
+
   if (argc >= 6 && std::string(argv[1]) == "--daemon") {
     curl_global_init(CURL_GLOBAL_ALL);
     auto config = std::make_shared<Config>();
@@ -527,23 +637,29 @@ int main(int argc, char *argv[]) {
     std::string current_track_cover = (argc >= 7) ? argv[6] : "";
 
     std::vector<Track> next_tracks;
-    if (!current_track_id.empty()) {
+    if (current_track_id == "--local") {
+      next_tracks = discover_local_tracks(config->get_local_music_path());
+    } else if (!current_track_id.empty()) {
       try {
         next_tracks = saavn.fetch_next_tracks(current_track_id.c_str());
       } catch (...) {
       }
     }
     std::vector<std::string> next_track_urls;
-    next_track_urls.push_back(current_track_url);
+    if (current_track_id != "--local") {
+      next_track_urls.push_back(current_track_url);
+    }
     for (const auto &track : next_tracks) {
       next_track_urls.push_back(track.url);
     }
     player->create_playlist(next_track_urls);
     Track current_track_obj{current_track_name, current_track_artist,
                             current_track_url,  current_track_id,
-                            "saavn",            current_track_cover,
-                            ""};
-    next_tracks.insert(next_tracks.begin(), current_track_obj);
+                            current_track_id == "--local" ? "local" : "saavn",
+                            current_track_cover, ""};
+    if (current_track_id != "--local") {
+      next_tracks.insert(next_tracks.begin(), current_track_obj);
+    }
     player->play(current_track_obj);
     int current_track_indexx = 0;
     // system(("notify-send 'Tuisic' 'Playing'" +
