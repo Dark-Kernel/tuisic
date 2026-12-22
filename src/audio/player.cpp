@@ -266,6 +266,10 @@ public:
           log_error("Subtitle callback failed: " + std::string(e.what()));
         }
       }
+    } else if (!has_lyrics && is_loaded) {
+      if (subtitles_enabled) {
+      fetch_lyrics_async();
+    }
     }
 
     notifications::send(subtitles_enabled ? "Subtitles enabled" : "Subtitles disabled");
@@ -277,6 +281,9 @@ public:
 
   // Fetch lyrics asynchronously for the current track
   void fetch_lyrics_async() {
+    if (!subtitles_enabled) {
+      return;
+    }
     if (current_track_index < 0 || current_track_index >= current_track_data.size()) {
       return;
     }
@@ -766,7 +773,9 @@ private:
         }
       }
     }
-    fetch_lyrics_async();
+    if (subtitles_enabled) {
+      fetch_lyrics_async();
+    }
 
     if (on_state_change) {
       on_state_change();
