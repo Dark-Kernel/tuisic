@@ -138,12 +138,109 @@ private:
     return default_value;
   }
 
+  bool ensure_default_sections() {
+    bool modified = false;
+    auto &allocator = config.GetAllocator();
+    std::string default_music_path = paths::get_music_dir();
+    std::string cache_path = paths::get_cache_dir();
+
+    if (!config.HasMember("downloads") || !config["downloads"].IsObject()) {
+      rapidjson::Value downloads(rapidjson::kObjectType);
+      downloads.AddMember(
+          "path", rapidjson::Value(default_music_path.c_str(), allocator),
+          allocator);
+      downloads.AddMember("format", "mp3", allocator);
+      downloads.AddMember("quality", "best", allocator);
+      config.AddMember("downloads", downloads, allocator);
+      modified = true;
+    }
+
+    if (!config.HasMember("local_music") || !config["local_music"].IsObject()) {
+      rapidjson::Value local_music(rapidjson::kObjectType);
+      local_music.AddMember(
+          "path", rapidjson::Value(default_music_path.c_str(), allocator),
+          allocator);
+      config.AddMember("local_music", local_music, allocator);
+      modified = true;
+    }
+
+    if (!config.HasMember("player") || !config["player"].IsObject()) {
+      rapidjson::Value player(rapidjson::kObjectType);
+      player.AddMember("volume", 100, allocator);
+      player.AddMember("subtitle_enabled", true, allocator);
+      player.AddMember("repeat_enabled", false, allocator);
+
+      rapidjson::Value mpv_options(rapidjson::kObjectType);
+      mpv_options.AddMember("video", "no", allocator);
+      mpv_options.AddMember("audio-display", "no", allocator);
+      mpv_options.AddMember("terminal", "no", allocator);
+      mpv_options.AddMember("quiet", "yes", allocator);
+      mpv_options.AddMember("sub-auto", "fuzzy", allocator);
+      mpv_options.AddMember("sub-codepage", "UTF-8", allocator);
+#ifdef _WIN32
+      mpv_options.AddMember("ao", "wasapi", allocator);
+#elif defined(__APPLE__)
+      mpv_options.AddMember("ao", "coreaudio", allocator);
+#else
+      mpv_options.AddMember("ao", "pulse", allocator);
+#endif
+      player.AddMember("mpv_options", mpv_options, allocator);
+      config.AddMember("player", player, allocator);
+      modified = true;
+    }
+
+    if (!config.HasMember("ui") || !config["ui"].IsObject()) {
+      rapidjson::Value ui(rapidjson::kObjectType);
+      ui.AddMember("theme", "dark", allocator);
+      ui.AddMember("show_notifications", true, allocator);
+      ui.AddMember("notification_timeout", 3000, allocator);
+      config.AddMember("ui", ui, allocator);
+      modified = true;
+    }
+
+    if (!config.HasMember("cache") || !config["cache"].IsObject()) {
+      rapidjson::Value cache(rapidjson::kObjectType);
+      cache.AddMember("enabled", true, allocator);
+      cache.AddMember("max_size_mb", 100, allocator);
+      cache.AddMember("path", rapidjson::Value(cache_path.c_str(), allocator),
+                      allocator);
+      config.AddMember("cache", cache, allocator);
+      modified = true;
+    }
+
+    if (!config.HasMember("discord_rpc") || !config["discord_rpc"].IsObject()) {
+      rapidjson::Value discord(rapidjson::kObjectType);
+      discord.AddMember("enabled", true, allocator);
+      discord.AddMember("client_id", "1439898170594299914", allocator);
+      config.AddMember("discord_rpc", discord, allocator);
+      modified = true;
+    }
+
+    return modified;
+  }
+
 public:
   Config(const std::string &path = "")
       : config_path(path.empty() ? (paths::get_config_dir() + "/config.json") : path) {
     try {
       // Create config directory if it doesn't exist
-      paths::ensure_directory_exists(std::filesystem::path(config_path).parent_path());
+      paths::ensure_directory_exists(
+          std::filesystem::path(config_path).parent_path().string());
+
+#ifdef __APPLE__
+      // Migrate legacy macOS config from ~/Library/Application Support/tuisic/config.json if needed
+      if (!std::filesystem::exists(config_path)) {
+        const char *home = getenv("HOME");
+        if (home) {
+          std::string legacy_path = std::string(home) +
+                                    "/Library/Application Support/tuisic/config.json";
+          if (std::filesystem::exists(legacy_path)) {
+            std::error_code ec;
+            std::filesystem::copy_file(legacy_path, config_path, ec);
+          }
+        }
+      }
+#endif
 
       // Try to read existing config
       std::ifstream file(config_path);
@@ -154,6 +251,9 @@ public:
         if (config.Parse(json_str.c_str()).HasParseError() ||
             !config.IsObject()) {
           throw std::runtime_error("Invalid config file format");
+        }
+        if (ensure_default_sections()) {
+          save_config();
         }
       } else {
         create_default_config();

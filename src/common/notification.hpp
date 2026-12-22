@@ -13,17 +13,43 @@ inline void init(Config* cfg) {
     g_config = cfg;
 }
 
+inline std::string escape_for_quotes(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        } else if (c == '\n' || c == '\r') {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+inline void dispatch_os_notification(const std::string& message) {
+    std::string escaped = escape_for_quotes(message);
+#ifdef __APPLE__
+    std::string cmd = "osascript -e 'display notification \"" + escaped +
+                      "\" with title \"tuisic\"' >/dev/null 2>&1 &";
+    system(cmd.c_str());
+#else
+    std::string cmd = "notify-send \"tuisic\" \"" + escaped + "\" >/dev/null 2>&1 &";
+    system(cmd.c_str());
+#endif
+}
+
 inline void send(const std::string& message) {
     // Check if config is initialized
     if (g_config == nullptr) {
-        // Fallback: send notification anyway if config not available
-        system(("notify-send \"tuisic\" \"" + message + "\"").c_str());
+        dispatch_os_notification(message);
         return;
     }
 
     // Check config setting
     if (g_config->get_notifications_enabled()) {
-        system(("notify-send \"tuisic\" \"" + message + "\"").c_str());
+        dispatch_os_notification(message);
     }
 }
 

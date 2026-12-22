@@ -28,16 +28,10 @@ inline std::string get_config_dir() {
         return result;
     }
     return ".\\config";
-#elif defined(__APPLE__)
-    const char* home = getenv("HOME");
-    if (home) {
-        return std::string(home) + "/Library/Application Support/tuisic";
-    }
-    return "./config";
 #else
-    // Linux/Unix - XDG Base Directory Specification
+    // Linux/macOS/Unix - XDG Base Directory Specification (~/.config/tuisic)
     const char* xdg_config = getenv("XDG_CONFIG_HOME");
-    if (xdg_config) {
+    if (xdg_config && xdg_config[0] != '\0') {
         return std::string(xdg_config) + "/tuisic";
     }
     

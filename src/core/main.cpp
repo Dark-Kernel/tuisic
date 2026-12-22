@@ -36,6 +36,7 @@
 #endif
 
 #include <string>
+#include <fcntl.h>
 #include <unistd.h>
 #include <vector>
 
@@ -437,6 +438,56 @@ sdbus::IObject *g_concatenator{};
 
 int main(int argc, char *argv[]) {
 
+  if (argc >= 2) {
+    std::string arg1 = argv[1];
+    if (arg1 == "--help" || arg1 == "-h") {
+      Config cfg;
+      std::cout
+          << "tuisic v1.0.0 — TUI Online & Local Music Streaming Player\n\n"
+          << "Usage:\n"
+          << "  tuisic                  Launch interactive TUI player\n"
+          << "  tuisic --help, -h       Show this help message\n"
+          << "  tuisic --version, -v    Show version information\n"
+          << "  tuisic --cmd \"<cmd>\"    Execute a CLI/AI command (e.g. \"play jazz\", \"status\")\n"
+          << "  tuisic --mcp-server     Run Model Context Protocol (MCP) server over stdio\n"
+          << "  tuisic --stop-daemon    Stop any running background tuisic daemon\n\n"
+          << "Keyboard Shortcuts (TUI):\n"
+          << "  Space                   Play / Pause\n"
+          << "  > / <                   Next / Previous track\n"
+          << "  . / ,                   Seek forward / backward (5s)\n"
+          << "  + / -                   Volume up / down\n"
+          << "  m                       Mute / Unmute\n"
+          << "  d                       Download selected track\n"
+          << "  a                       Add selected track to Favorites\n"
+          << "  L                       Toggle synced lyrics\n"
+          << "  Alt+l                   Copy current track URL to clipboard\n"
+          << "  w                       Detach playback into background daemon mode\n"
+          << "  q                       Quit\n\n"
+#ifdef PLATFORM_MACOS
+          << "macOS Integration:\n"
+          << "  Menu Bar Left-Click     Play / Pause\n"
+          << "  Menu Bar Right-Click    Next track\n"
+          << "  Control Center          Now Playing widget & media keys support\n\n"
+#endif
+          << "Paths:\n"
+          << "  Config file:            " << paths::get_config_dir() << "/config.json\n"
+          << "  Data directory:         " << paths::get_data_dir() << "\n"
+          << "  Music directory:        " << cfg.get_local_music_path() << "\n";
+      return 0;
+    }
+
+    if (arg1 == "--version" || arg1 == "-v") {
+      std::cout << "tuisic 1.0.0" << std::endl;
+      return 0;
+    }
+
+    if (arg1 == "--stop-daemon") {
+      system("pkill -f 'tuisic --daemon' >/dev/null 2>&1");
+      std::cout << "Stopped tuisic daemon." << std::endl;
+      return 0;
+    }
+  }
+
   // AI/CLI Command Mode: tuisic --cmd "play jazz"
   if (argc >= 3 && std::string(argv[1]) == "--cmd") {
     auto cmd_handler = std::make_shared<ai::CommandHandler>(player, soundcloud, saavn);
@@ -464,23 +515,37 @@ int main(int argc, char *argv[]) {
       // Discord will be initialized when user starts playing
 #endif
 
-  if (argc >= 3 && std::string(argv[1]) == "--daemon") {
+  if (argc >= 6 && std::string(argv[1]) == "--daemon") {
+    curl_global_init(CURL_GLOBAL_ALL);
+    auto config = std::make_shared<Config>();
+    notifications::init(config.get());
     auto player = std::make_shared<MusicPlayer>();
     std::string current_track_id = argv[2];
     std::string current_track_name = argv[3];
     std::string current_track_artist = argv[4];
     std::string current_track_url = argv[5];
-    auto next_tracks = saavn.fetch_next_tracks(current_track_id.c_str());
+    std::string current_track_cover = (argc >= 7) ? argv[6] : "";
+
+    std::vector<Track> next_tracks;
+    if (!current_track_id.empty()) {
+      try {
+        next_tracks = saavn.fetch_next_tracks(current_track_id.c_str());
+      } catch (...) {
+      }
+    }
     std::vector<std::string> next_track_urls;
     next_track_urls.push_back(current_track_url);
     for (const auto &track : next_tracks) {
       next_track_urls.push_back(track.url);
     }
     player->create_playlist(next_track_urls);
-    // Create Track object for lyrics support
-    Track current_track_obj{current_track_name, current_track_artist, current_track_url, current_track_id, "saavn"};
+    Track current_track_obj{current_track_name, current_track_artist,
+                            current_track_url,  current_track_id,
+                            "saavn",            current_track_cover,
+                            ""};
+    next_tracks.insert(next_tracks.begin(), current_track_obj);
     player->play(current_track_obj);
-    int current_track_indexx = player->get_current_playlist_index();
+    int current_track_indexx = 0;
     // system(("notify-send 'Tuisic' 'Playing'" +
     //         std::to_string(current_track_indexx))
     //            .c_str());
@@ -685,8 +750,9 @@ int main(int argc, char *argv[]) {
 
     #endif
     #ifdef PLATFORM_MACOS
-    std::string current_track_cover =
-        !next_tracks.empty() ? next_tracks[0].coverImage : "";
+    if (current_track_cover.empty() && !next_tracks.empty()) {
+      current_track_cover = next_tracks[0].coverImage;
+    }
     MacOSTray daemon_tray;
     daemon_tray.initialize(
         [&] {
@@ -697,19 +763,31 @@ int main(int argc, char *argv[]) {
         },
         [&] {
           if (!next_tracks.empty()) {
-            player->next_track();
             current_track_indexx =
                 (current_track_indexx + 1) % next_tracks.size();
-            int idx = current_track_indexx > 0 ? current_track_indexx - 1 : 0;
-            current_track_name = next_tracks[idx].name;
-            current_track_artist = next_tracks[idx].artist;
-            current_track_cover = next_tracks[idx].coverImage;
+            current_track_name = next_tracks[current_track_indexx].name;
+            current_track_artist = next_tracks[current_track_indexx].artist;
+            current_track_cover = next_tracks[current_track_indexx].coverImage;
+            player->next_track(next_tracks, current_track_indexx);
             daemon_tray.update_state(player->is_playing_state(),
                                      current_track_name, current_track_artist,
                                      current_track_cover);
           }
         },
-        nullptr,
+        [&] {
+          if (!next_tracks.empty()) {
+            current_track_indexx =
+                (current_track_indexx - 1 + next_tracks.size()) %
+                next_tracks.size();
+            current_track_name = next_tracks[current_track_indexx].name;
+            current_track_artist = next_tracks[current_track_indexx].artist;
+            current_track_cover = next_tracks[current_track_indexx].coverImage;
+            player->next_track(next_tracks, current_track_indexx);
+            daemon_tray.update_state(player->is_playing_state(),
+                                     current_track_name, current_track_artist,
+                                     current_track_cover);
+          }
+        },
         [&](double seek_pos) {
           player->seek(seek_pos);
           daemon_tray.update_progress(seek_pos, total_duration);
@@ -726,10 +804,10 @@ int main(int argc, char *argv[]) {
     player->set_end_of_track_callback([&] {
       if (!next_tracks.empty()) {
         current_track_indexx = (current_track_indexx + 1) % next_tracks.size();
-        int idx = current_track_indexx > 0 ? current_track_indexx - 1 : 0;
-        current_track_name = next_tracks[idx].name;
-        current_track_artist = next_tracks[idx].artist;
-        current_track_cover = next_tracks[idx].coverImage;
+        current_track_name = next_tracks[current_track_indexx].name;
+        current_track_artist = next_tracks[current_track_indexx].artist;
+        current_track_cover = next_tracks[current_track_indexx].coverImage;
+        player->next_track(next_tracks, current_track_indexx);
         daemon_tray.update_state(player->is_playing_state(), current_track_name,
                                  current_track_artist, current_track_cover);
       }
@@ -991,24 +1069,29 @@ int main(int argc, char *argv[]) {
           }
           return true;
         }
-        // press l on selected to copy url
+        // press Alt+l to copy url
         if (event == Event::AltL) {
-          if (selected >= 0 && selected < track_data.size()) {
-            /* std::string url = track_data[selected].url; */
-            std::string url = player->get_current_track();
-            std::string is_wayland = getenv("XDG_SESSION_TYPE");
+          std::string url = player->get_current_track();
+          if (url.empty() && selected >= 0 && selected < track_data.size()) {
+            url = track_data[selected].url;
+          }
+          if (!url.empty()) {
+#ifdef PLATFORM_MACOS
+            system(("printf \"%s\" \"" + url + "\" | pbcopy").c_str());
+            notifications::send_url_copied();
+            return true;
+#else
+            const char *xdg_session = getenv("XDG_SESSION_TYPE");
+            std::string is_wayland = xdg_session ? xdg_session : "";
             if (is_wayland == "wayland") {
               system(("echo \"" + url + "\" | wl-copy").c_str());
-              //system(("notify-send \"Copied URL: " + url + "\"").c_str());
               notifications::send_url_copied();
-              //std::cout << "Copied URL: " << url << std::endl;
               return true;
             }
             system(("echo \"" + url + "\" | xclip -selection clipboard").c_str());
-            //system(("notify-send \"Copied URL: " + url + "\"").c_str());
             notifications::send_url_copied();
-            //std::cout << "Copied URL: " << url << std::endl;
             return true;
+#endif
           }
         }
         if (event == Event::Character('L')) {
@@ -1060,30 +1143,6 @@ int main(int argc, char *argv[]) {
 
         if (event == Event::Character('r')) {
           player->toggle_repeat();
-        }
-
-        if (event == Event::Character("w")) {
-        #ifdef WITH_MPRIS
-          daemon_mode_active = true;
-          //system(("notify-send \"Starting daemon..." + track[0].id.c_str() + "\"").c_str());
-          //system(("notify-send 'Starting daemon...'"));
-          notifications::send("Starting daemon...");
-
-
-          std::string url = player->get_current_track();
-          pid_t pid = fork();
-          if (pid < 0) {
-            exit(1);
-          }
-          if (pid == 0) {
-            // child: replace image with daemon invocation
-            execl(argv[0], argv[0], "--daemon", track_data[0].id.c_str(),
-                  track_data[0].name.c_str(), track_data[0].artist.c_str(),
-                  url.c_str(), nullptr);
-            _exit(1);
-          }
-          screen.Exit();
-        #endif
         }
 
         return false;
@@ -1751,6 +1810,66 @@ int main(int argc, char *argv[]) {
             }
             player->set_volume(volume);
             screen.PostEvent(Event::Custom);
+            return true;
+          }
+
+          if (event == Event::Character('w')) { // Daemon mode
+            std::string url = player->get_current_track();
+            if (url.empty() && !track_data.empty() && selected >= 0 &&
+                selected < static_cast<int>(track_data.size())) {
+              url = track_data[selected].url;
+              current_track = track_data[selected].name;
+              current_artist = track_data[selected].artist;
+              current_cover = track_data[selected].coverImage;
+            }
+            if (url.empty()) {
+              notifications::send("Play or select a track first to start daemon mode");
+              return true;
+            }
+
+            std::string track_id = "";
+            if (!next_tracks.empty() && current_track_index >= 0 &&
+                current_track_index < static_cast<int>(next_tracks.size())) {
+              track_id = next_tracks[current_track_index].id;
+            } else if (!track_data.empty() && selected >= 0 &&
+                       selected < static_cast<int>(track_data.size())) {
+              track_id = track_data[selected].id;
+            }
+
+            std::string cover = get_current_cover();
+            daemon_mode_active = true;
+            notifications::send("Starting daemon: " + current_track);
+            saveData(recently_played, favorite_tracks);
+            player->stop();
+
+            // Stop any previous daemon before spawning a new one
+            system("pkill -f 'tuisic --daemon' >/dev/null 2>&1");
+
+            pid_t pid = fork();
+            if (pid == 0) {
+              setsid();
+              int devnull = open("/dev/null", O_RDWR);
+              if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) {
+                  close(devnull);
+                }
+              }
+              char *daemon_args[] = {
+                  argv[0],
+                  const_cast<char *>("--daemon"),
+                  const_cast<char *>(track_id.c_str()),
+                  const_cast<char *>(current_track.c_str()),
+                  const_cast<char *>(current_artist.c_str()),
+                  const_cast<char *>(url.c_str()),
+                  const_cast<char *>(cover.c_str()),
+                  nullptr};
+              execvp(argv[0], daemon_args);
+              _exit(1);
+            }
+            screen.Exit();
             return true;
           }
 
