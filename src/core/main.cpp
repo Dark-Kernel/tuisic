@@ -20,6 +20,7 @@
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/component/loop.hpp>
 #include <ftxui/component/screen_interactive.hpp> // for ScreenInteractive
 #include <ftxui/screen/color.hpp>
 #include <iostream>
@@ -42,6 +43,10 @@
 #include "../ai/json_output.hpp"
 #include "../ai/command_handler.hpp"
 #include "../ai/mcp_server.hpp"
+#ifdef PLATFORM_MACOS
+#include "../audio/macos_tray.hpp"
+std::unique_ptr<MacOSTray> macos_tray;
+#endif
 
 // Data in string to render in UI
 std::vector<std::string> track_strings;
@@ -63,6 +68,7 @@ std::vector<Track> trending_tracks;
 
 std::string current_track = "🎵TUISIC 🎵";
 std::string current_artist = "Welcome back, User!";
+std::string current_cover = "";
 
 static std::atomic<bool> daemon_mode_active{false};
 
@@ -90,6 +96,25 @@ auto screen = ftxui::ScreenInteractive::Fullscreen();
 // Menu selection
 int selected = 0;
 int selectedd = 0;
+
+std::string get_current_cover() {
+  if (!current_cover.empty()) {
+    return current_cover;
+  }
+  if (!next_tracks.empty() && current_track_index >= 0 &&
+      current_track_index < static_cast<int>(next_tracks.size())) {
+    return next_tracks[current_track_index].coverImage;
+  }
+  if (!track_data.empty() && selected >= 0 &&
+      selected < static_cast<int>(track_data.size())) {
+    return track_data[selected].coverImage;
+  }
+  if (!trending_tracks.empty() && selected_trending >= 0 &&
+      selected_trending < static_cast<int>(trending_tracks.size())) {
+    return trending_tracks[selected_trending].coverImage;
+  }
+  return "";
+}
 
 // For song duration and position formatting
 std::string format_time(double seconds) {
@@ -659,8 +684,66 @@ int main(int argc, char *argv[]) {
     updatePlaybackStatus();
 
     #endif
+    #ifdef PLATFORM_MACOS
+    std::string current_track_cover =
+        !next_tracks.empty() ? next_tracks[0].coverImage : "";
+    MacOSTray daemon_tray;
+    daemon_tray.initialize(
+        [&] {
+          player->togglePlayPause();
+          daemon_tray.update_state(player->is_playing_state(),
+                                   current_track_name, current_track_artist,
+                                   current_track_cover);
+        },
+        [&] {
+          if (!next_tracks.empty()) {
+            player->next_track();
+            current_track_indexx =
+                (current_track_indexx + 1) % next_tracks.size();
+            int idx = current_track_indexx > 0 ? current_track_indexx - 1 : 0;
+            current_track_name = next_tracks[idx].name;
+            current_track_artist = next_tracks[idx].artist;
+            current_track_cover = next_tracks[idx].coverImage;
+            daemon_tray.update_state(player->is_playing_state(),
+                                     current_track_name, current_track_artist,
+                                     current_track_cover);
+          }
+        },
+        nullptr,
+        [&](double seek_pos) {
+          player->seek(seek_pos);
+          daemon_tray.update_progress(seek_pos, total_duration);
+        });
+    player->set_state_callback([&] {
+      daemon_tray.update_state(player->is_playing_state(), current_track_name,
+                               current_track_artist, current_track_cover);
+    });
+    player->set_time_callback([&](double pos, double dur) {
+      current_position = pos;
+      total_duration = dur;
+      daemon_tray.update_progress(pos, dur);
+    });
+    player->set_end_of_track_callback([&] {
+      if (!next_tracks.empty()) {
+        current_track_indexx = (current_track_indexx + 1) % next_tracks.size();
+        int idx = current_track_indexx > 0 ? current_track_indexx - 1 : 0;
+        current_track_name = next_tracks[idx].name;
+        current_track_artist = next_tracks[idx].artist;
+        current_track_cover = next_tracks[idx].coverImage;
+        daemon_tray.update_state(player->is_playing_state(), current_track_name,
+                                 current_track_artist, current_track_cover);
+      }
+    });
+    daemon_tray.update_state(true, current_track_name, current_track_artist,
+                             current_track_cover);
+    while (true) {
+      daemon_tray.poll_events();
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    #else
     // keep alive
     std::this_thread::sleep_for(std::chrono::hours(24 * 365));
+    #endif
     return 0;
   }
   curl_global_init(CURL_GLOBAL_ALL);
@@ -796,7 +879,14 @@ int main(int argc, char *argv[]) {
             recently_played.push_back(track_data[selected]);
             current_track = track_data[selected].name;
             current_artist = track_data[selected].artist;
+            current_cover = track_data[selected].coverImage;
             button_text = "Pause";
+#ifdef PLATFORM_MACOS
+            if (macos_tray) {
+              macos_tray->update_state(true, current_track, current_artist,
+                                       current_cover);
+            }
+#endif
             screen.PostEvent(Event::Custom);
 
             if (track_data[selected].id != "") {
@@ -1012,8 +1102,15 @@ int main(int argc, char *argv[]) {
             player->play(trending_tracks[selected_trending].url);
             current_track = trending_tracks[selected_trending].name;
             current_artist = trending_tracks[selected_trending].artist;
+            current_cover = trending_tracks[selected_trending].coverImage;
             button_text = "Pause";
             recently_played.push_back(trending_tracks[selected_trending]);
+#ifdef PLATFORM_MACOS
+            if (macos_tray) {
+              macos_tray->update_state(true, current_track, current_artist,
+                                       current_cover);
+            }
+#endif
 #ifdef WITH_MPRIS
             if(!is_mpris_active){
                 tui_mpris->setup(player);
@@ -1072,6 +1169,7 @@ int main(int argc, char *argv[]) {
             player->play(track_data[selected].url);
             current_artist = track_data[selected].artist;
             current_track = track_data[selected].name;
+            current_cover = track_data[selected].coverImage;
             button_text = "Pause";
           }
         } else {
@@ -1082,9 +1180,16 @@ int main(int argc, char *argv[]) {
             player->play(track_data[selected].url);
             current_track = track_data[selected].name;
             current_artist = track_data[selected].artist;
+            current_cover = track_data[selected].coverImage;
             button_text = "Pause";
           }
         }
+#ifdef PLATFORM_MACOS
+        if (macos_tray) {
+          macos_tray->update_state(player->is_playing_state(), current_track,
+                                   current_artist, get_current_cover());
+        }
+#endif
         screen.PostEvent(Event::Custom);
       },
       ButtonOption::Animated(Color::Default, Color::GrayDark, Color::Default,
@@ -1215,6 +1320,15 @@ int main(int argc, char *argv[]) {
   // player callbacks
   player->set_state_callback([&] {
     button_text = player->is_playing_state() ? "Pause" : "Play";
+    if (current_source == PlaylistSource::ForestFM) {
+      button_text_forestfm = player->is_playing_state() ? "❚❚" : "▶";
+    }
+#ifdef PLATFORM_MACOS
+    if (macos_tray) {
+      macos_tray->update_state(player->is_playing_state(), current_track,
+                               current_artist, get_current_cover());
+    }
+#endif
 #ifdef WITH_MPRIS
     if (is_mpris_active && tui_mpris) {
       tui_mpris->notifyPlaybackChange();
@@ -1236,6 +1350,12 @@ int main(int argc, char *argv[]) {
   player->set_time_callback([&](double pos, double dur) {
     current_position = pos;
     total_duration = dur;
+
+#ifdef PLATFORM_MACOS
+    if (macos_tray) {
+      macos_tray->update_progress(pos, dur);
+    }
+#endif
 
     // Prevent division by zero and ensure valid percentage
     if (total_duration > 0) {
@@ -1274,6 +1394,7 @@ int main(int argc, char *argv[]) {
 
       current_track = track_data_forestfm[current_track_index].name;
       current_artist = track_data_forestfm[current_track_index].artist;
+      current_cover = track_data_forestfm[current_track_index].coverImage;
       button_text = "Pause";
     } else if (current_source == PlaylistSource::Local &&
                !track_data.empty()) {
@@ -1281,6 +1402,7 @@ int main(int argc, char *argv[]) {
       player->play(track_data[selected]);
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
       button_text = "Pause";
     } else if (current_source == PlaylistSource::Search &&
                !track_data.empty()) {
@@ -1288,8 +1410,16 @@ int main(int argc, char *argv[]) {
 
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
       button_text = "Pause";
     }
+
+#ifdef PLATFORM_MACOS
+    if (macos_tray) {
+      macos_tray->update_state(player->is_playing_state(), current_track,
+                               current_artist, get_current_cover());
+    }
+#endif
 
 #ifdef WITH_MPRIS
     if (is_mpris_active && tui_mpris) {
@@ -1311,11 +1441,12 @@ int main(int argc, char *argv[]) {
     if (current_source == PlaylistSource::ForestFM &&
         !track_data_forestfm.empty()) {
       current_track_index =
-          (current_track_index + 1) % track_data_forestfm.size();
+           (current_track_index + 1) % track_data_forestfm.size();
       player->play(track_data_forestfm[current_track_index]);
 
       current_track = track_data_forestfm[current_track_index].name;
       current_artist = track_data_forestfm[current_track_index].artist;
+      current_cover = track_data_forestfm[current_track_index].coverImage;
       button_text = "Pause";
     } else if (current_source == PlaylistSource::Local &&
                !track_data.empty()) {
@@ -1323,6 +1454,7 @@ int main(int argc, char *argv[]) {
       player->play(track_data[selected]);
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
       button_text = "Pause";
     } else if (current_source == PlaylistSource::Search &&
                !track_data.empty()) {
@@ -1330,8 +1462,16 @@ int main(int argc, char *argv[]) {
 
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
       button_text = "Pause";
     }
+
+#ifdef PLATFORM_MACOS
+    if (macos_tray) {
+      macos_tray->update_state(player->is_playing_state(), current_track,
+                               current_artist, get_current_cover());
+    }
+#endif
 
 #ifdef WITH_MPRIS
     if (is_mpris_active && tui_mpris) {
@@ -1357,22 +1497,26 @@ int main(int argc, char *argv[]) {
       current_track_index = (current_track_index + 1) % next_tracks.size();
       current_track = next_tracks[current_track_index].name;
       current_artist = next_tracks[current_track_index].artist;
+      current_cover = next_tracks[current_track_index].coverImage;
       player->next_track(next_tracks, current_track_index);
     } else if (current_source == PlaylistSource::Local &&
                !track_data.empty()) {
       selected = (selected + 1) % track_data.size();
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
       player->play(track_data[selected]);
     } else if (!track_data_forestfm.empty()) {
       current_track_index =
           (current_track_index + 1) % track_data_forestfm.size();
       current_track = track_data_forestfm[current_track_index].name;
       current_artist = track_data_forestfm[current_track_index].artist;
+      current_cover = track_data_forestfm[current_track_index].coverImage;
     } else if (!track_data.empty()) {
       selected = (selected + 1) % track_data.size();
       current_track = track_data[selected].name;
       current_artist = track_data[selected].artist;
+      current_cover = track_data[selected].coverImage;
     }
 
 #ifdef WITH_MPRIS
@@ -1385,6 +1529,13 @@ int main(int argc, char *argv[]) {
 #ifdef WITH_DISCORD
     if (is_discord_active && tui_discord) {
       tui_discord->notifyTrackChange();
+    }
+#endif
+
+#ifdef PLATFORM_MACOS
+    if (macos_tray) {
+      macos_tray->update_state(player->is_playing_state(), current_track,
+                               current_artist, get_current_cover());
     }
 #endif
 
@@ -1502,23 +1653,35 @@ int main(int argc, char *argv[]) {
                   (current_track_index + 1) % next_tracks.size();
               current_track = next_tracks[current_track_index].name;
               current_artist = next_tracks[current_track_index].artist;
+              current_cover = next_tracks[current_track_index].coverImage;
               player->next_track(next_tracks, current_track_index);
             } else if (current_source == PlaylistSource::Local &&
                        !track_data.empty()) {
               selected = (selected + 1) % track_data.size();
               current_track = track_data[selected].name;
               current_artist = track_data[selected].artist;
+              current_cover = track_data[selected].coverImage;
               player->play(track_data[selected]);
             } else if (!track_data_forestfm.empty()) {
               current_track_index =
                   (current_track_index + 1) % track_data_forestfm.size();
               current_track = track_data_forestfm[current_track_index].name;
               current_artist = track_data_forestfm[current_track_index].artist;
+              current_cover =
+                  track_data_forestfm[current_track_index].coverImage;
             } else if (!track_data.empty()) {
               selected = (selected + 1) % track_data.size();
               current_track = track_data[selected].name;
               current_artist = track_data[selected].artist;
+              current_cover = track_data[selected].coverImage;
             }
+#ifdef PLATFORM_MACOS
+            if (macos_tray) {
+              macos_tray->update_state(player->is_playing_state(),
+                                       current_track, current_artist,
+                                       get_current_cover());
+            }
+#endif
 
             // Ensure UI updates
             screen.PostEvent(Event::Custom);
@@ -1528,26 +1691,40 @@ int main(int argc, char *argv[]) {
               /* current_track_index = player->get_current_playlist_index(); */
               // std::cerr << next_tracks.size() << std::endl;
               current_track_index =
-                  (current_track_index - 1) % next_tracks.size();
+                  (current_track_index - 1 + next_tracks.size()) %
+                  next_tracks.size();
               current_track = next_tracks[current_track_index].name;
               current_artist = next_tracks[current_track_index].artist;
+              current_cover = next_tracks[current_track_index].coverImage;
               player->next_track(next_tracks, current_track_index);
             } else if (!track_data_forestfm.empty()) {
               current_track_index =
-                  (current_track_index - 1) % track_data_forestfm.size();
+                  (current_track_index - 1 + track_data_forestfm.size()) %
+                  track_data_forestfm.size();
               current_track = track_data_forestfm[current_track_index].name;
               current_artist = track_data_forestfm[current_track_index].artist;
+              current_cover =
+                  track_data_forestfm[current_track_index].coverImage;
             } else if (current_source == PlaylistSource::Local &&
                        !track_data.empty()) {
               selected = (selected - 1 + track_data.size()) % track_data.size();
               current_track = track_data[selected].name;
               current_artist = track_data[selected].artist;
+              current_cover = track_data[selected].coverImage;
               player->play(track_data[selected]);
             } else if (!track_data.empty()) {
               selected = (selected - 1 + track_data.size()) % track_data.size();
               current_track = track_data[selected].name;
               current_artist = track_data[selected].artist;
+              current_cover = track_data[selected].coverImage;
             }
+#ifdef PLATFORM_MACOS
+            if (macos_tray) {
+              macos_tray->update_state(player->is_playing_state(),
+                                       current_track, current_artist,
+                                       get_current_cover());
+            }
+#endif
             screen.PostEvent(Event::Custom);
           }
 
@@ -1739,7 +1916,156 @@ int main(int argc, char *argv[]) {
     });
   });
 
+#ifdef PLATFORM_MACOS
+  macos_tray = std::make_unique<MacOSTray>();
+  macos_tray->initialize(
+      [&] {
+        if (player->is_playing_state() || player->is_paused_state()) {
+          player->togglePlayPause();
+        } else if (current_source == PlaylistSource::ForestFM &&
+                   !track_data_forestfm.empty()) {
+          player->play(track_data_forestfm[current_track_index]);
+          current_track = track_data_forestfm[current_track_index].name;
+          current_artist = track_data_forestfm[current_track_index].artist;
+          current_cover = track_data_forestfm[current_track_index].coverImage;
+          button_text = "Pause";
+          button_text_forestfm = "❚❚";
+        } else if (!track_data.empty() && selected >= 0 &&
+                   selected < static_cast<int>(track_data.size())) {
+          current_source = track_data[selected].source == "local"
+                               ? PlaylistSource::Local
+                               : PlaylistSource::Search;
+          player->play(track_data[selected]);
+          current_track = track_data[selected].name;
+          current_artist = track_data[selected].artist;
+          current_cover = track_data[selected].coverImage;
+          button_text = "Pause";
+        }
+        if (macos_tray) {
+          macos_tray->update_state(player->is_playing_state(), current_track,
+                                   current_artist, get_current_cover());
+        }
+        screen.PostEvent(Event::Custom);
+      },
+      [&] {
+        // Next track (triggered via right-click on menu bar or Control Center / Media Keys)
+        if (!next_tracks.empty()) {
+          current_track_index = (current_track_index + 1) % next_tracks.size();
+          current_track = next_tracks[current_track_index].name;
+          current_artist = next_tracks[current_track_index].artist;
+          current_cover = next_tracks[current_track_index].coverImage;
+          player->next_track(next_tracks, current_track_index);
+          button_text = "Pause";
+        } else if (current_source == PlaylistSource::ForestFM &&
+                   !track_data_forestfm.empty()) {
+          current_track_index =
+              (current_track_index + 1) % track_data_forestfm.size();
+          current_track = track_data_forestfm[current_track_index].name;
+          current_artist = track_data_forestfm[current_track_index].artist;
+          current_cover = track_data_forestfm[current_track_index].coverImage;
+          player->play(track_data_forestfm[current_track_index]);
+          button_text = "Pause";
+          button_text_forestfm = "❚❚";
+        } else if (!track_data.empty()) {
+          selected = (selected + 1) % track_data.size();
+          current_track = track_data[selected].name;
+          current_artist = track_data[selected].artist;
+          current_cover = track_data[selected].coverImage;
+          player->play(track_data[selected]);
+          button_text = "Pause";
+        } else if (!trending_tracks.empty()) {
+          selected_trending = (selected_trending + 1) % trending_tracks.size();
+          current_track = trending_tracks[selected_trending].name;
+          current_artist = trending_tracks[selected_trending].artist;
+          current_cover = trending_tracks[selected_trending].coverImage;
+          player->play(trending_tracks[selected_trending]);
+          button_text = "Pause";
+        }
+#ifdef WITH_DISCORD
+        if (is_discord_active && tui_discord) {
+          tui_discord->notifyTrackChange();
+        }
+#endif
+        if (macos_tray) {
+          macos_tray->update_state(player->is_playing_state(), current_track,
+                                   current_artist, get_current_cover());
+        }
+        screen.PostEvent(Event::Custom);
+      },
+      [&] {
+        // Previous track (triggered via Control Center / Media Keys)
+        if (!next_tracks.empty()) {
+          current_track_index =
+              (current_track_index - 1 + next_tracks.size()) %
+              next_tracks.size();
+          current_track = next_tracks[current_track_index].name;
+          current_artist = next_tracks[current_track_index].artist;
+          current_cover = next_tracks[current_track_index].coverImage;
+          player->next_track(next_tracks, current_track_index);
+          button_text = "Pause";
+        } else if (current_source == PlaylistSource::ForestFM &&
+                   !track_data_forestfm.empty()) {
+          current_track_index =
+              (current_track_index - 1 + track_data_forestfm.size()) %
+              track_data_forestfm.size();
+          current_track = track_data_forestfm[current_track_index].name;
+          current_artist = track_data_forestfm[current_track_index].artist;
+          current_cover = track_data_forestfm[current_track_index].coverImage;
+          player->play(track_data_forestfm[current_track_index]);
+          button_text = "Pause";
+          button_text_forestfm = "❚❚";
+        } else if (!track_data.empty()) {
+          selected = (selected - 1 + track_data.size()) % track_data.size();
+          current_track = track_data[selected].name;
+          current_artist = track_data[selected].artist;
+          current_cover = track_data[selected].coverImage;
+          player->play(track_data[selected]);
+          button_text = "Pause";
+        } else if (!trending_tracks.empty()) {
+          selected_trending =
+              (selected_trending - 1 + trending_tracks.size()) %
+              trending_tracks.size();
+          current_track = trending_tracks[selected_trending].name;
+          current_artist = trending_tracks[selected_trending].artist;
+          current_cover = trending_tracks[selected_trending].coverImage;
+          player->play(trending_tracks[selected_trending]);
+          button_text = "Pause";
+        }
+#ifdef WITH_DISCORD
+        if (is_discord_active && tui_discord) {
+          tui_discord->notifyTrackChange();
+        }
+#endif
+        if (macos_tray) {
+          macos_tray->update_state(player->is_playing_state(), current_track,
+                                   current_artist, get_current_cover());
+        }
+        screen.PostEvent(Event::Custom);
+      },
+      [&](double seek_pos) {
+        player->seek(seek_pos);
+        if (macos_tray) {
+          macos_tray->update_progress(seek_pos, total_duration);
+        }
+        screen.PostEvent(Event::Custom);
+      });
+  {
+    ftxui::Loop loop(&screen, renderer);
+    while (!loop.HasQuitted()) {
+      loop.RunOnce();
+      if (macos_tray) {
+        macos_tray->poll_events();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+  }
+  if (macos_tray) {
+    macos_tray->shutdown();
+    macos_tray.reset();
+  }
+#else
   screen.Loop(renderer);
+#endif
 #ifdef WITH_CAVA
   visualizer_animation_running = false;
   if (visualizer_animation_thread.joinable()) {

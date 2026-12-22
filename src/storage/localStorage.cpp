@@ -24,6 +24,10 @@ void saveData(const std::vector<Track> &recentlyPlayed,
         trackObj.AddMember("name", rapidjson::StringRef(track.name.c_str()), allocator);
         trackObj.AddMember("artist", rapidjson::StringRef(track.artist.c_str()), allocator);
         trackObj.AddMember("url", rapidjson::StringRef(track.url.c_str()), allocator);
+        trackObj.AddMember("id", rapidjson::StringRef(track.id.c_str()), allocator);
+        trackObj.AddMember("source", rapidjson::StringRef(track.source.c_str()), allocator);
+        trackObj.AddMember("coverImage", rapidjson::StringRef(track.coverImage.c_str()), allocator);
+        trackObj.AddMember("language", rapidjson::StringRef(track.language.c_str()), allocator);
         recentlyPlayedArray.PushBack(trackObj, allocator);
     }
     data.AddMember("recentlyPlayed", recentlyPlayedArray, allocator);
@@ -35,6 +39,10 @@ void saveData(const std::vector<Track> &recentlyPlayed,
         trackObj.AddMember("name", rapidjson::StringRef(track.name.c_str()), allocator);
         trackObj.AddMember("artist", rapidjson::StringRef(track.artist.c_str()), allocator);
         trackObj.AddMember("url", rapidjson::StringRef(track.url.c_str()), allocator);
+        trackObj.AddMember("id", rapidjson::StringRef(track.id.c_str()), allocator);
+        trackObj.AddMember("source", rapidjson::StringRef(track.source.c_str()), allocator);
+        trackObj.AddMember("coverImage", rapidjson::StringRef(track.coverImage.c_str()), allocator);
+        trackObj.AddMember("language", rapidjson::StringRef(track.language.c_str()), allocator);
         favoritesArray.PushBack(trackObj, allocator);
     }
     data.AddMember("favorites", favoritesArray, allocator);
@@ -93,6 +101,18 @@ bool loadData(std::vector<Track> &recentlyPlayed,
             track.name = trackJson["name"].GetString();
             track.artist = trackJson["artist"].GetString();
             track.url = trackJson["url"].GetString();
+            if (trackJson.HasMember("id") && trackJson["id"].IsString()) {
+                track.id = trackJson["id"].GetString();
+            }
+            if (trackJson.HasMember("source") && trackJson["source"].IsString()) {
+                track.source = trackJson["source"].GetString();
+            }
+            if (trackJson.HasMember("coverImage") && trackJson["coverImage"].IsString()) {
+                track.coverImage = trackJson["coverImage"].GetString();
+            }
+            if (trackJson.HasMember("language") && trackJson["language"].IsString()) {
+                track.language = trackJson["language"].GetString();
+            }
             recentlyPlayed.push_back(track);
         }
     }
@@ -104,6 +124,18 @@ bool loadData(std::vector<Track> &recentlyPlayed,
             track.name = trackJson["name"].GetString();
             track.artist = trackJson["artist"].GetString();
             track.url = trackJson["url"].GetString();
+            if (trackJson.HasMember("id") && trackJson["id"].IsString()) {
+                track.id = trackJson["id"].GetString();
+            }
+            if (trackJson.HasMember("source") && trackJson["source"].IsString()) {
+                track.source = trackJson["source"].GetString();
+            }
+            if (trackJson.HasMember("coverImage") && trackJson["coverImage"].IsString()) {
+                track.coverImage = trackJson["coverImage"].GetString();
+            }
+            if (trackJson.HasMember("language") && trackJson["language"].IsString()) {
+                track.language = trackJson["language"].GetString();
+            }
             favorites_tracks.push_back(track);
         }
     }

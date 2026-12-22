@@ -193,6 +193,9 @@ class SoundCloud{
                     track.name = result["title"].GetString();
                     track.url = result["permalink_url"].GetString();
                     track.artist = result["user"]["username"].GetString();
+                    if (result.HasMember("artwork_url") && result["artwork_url"].IsString()) {
+                        track.coverImage = result["artwork_url"].GetString();
+                    }
                     track.source = "soundcloud";
                     next_tracks.push_back(track);
                 }

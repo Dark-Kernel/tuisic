@@ -443,35 +443,51 @@ public:
   }
 
   void pause() {
-    std::lock_guard<std::mutex> lock(player_mutex);
-    if (is_loaded) {
-      const char *cmd[] = {"cycle", "pause", NULL};
-      mpv_command_async(mpv.get(), 0, cmd);
-      is_paused = !is_paused;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(player_mutex);
+      if (is_loaded) {
+        const char *cmd[] = {"cycle", "pause", NULL};
+        mpv_command_async(mpv.get(), 0, cmd);
+        is_paused = !is_paused;
+        changed = true;
+      }
+    }
+    if (changed && on_state_change) {
+      on_state_change();
     }
   }
 
   void resume() {
-    std::lock_guard<std::mutex> lock(player_mutex);
-    if (is_paused) {
-      const char *cmd[] = {"cycle", "pause", NULL};
-      mpv_command_async(mpv.get(), 0, cmd);
-      is_paused = false;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(player_mutex);
+      if (is_paused) {
+        const char *cmd[] = {"cycle", "pause", NULL};
+        mpv_command_async(mpv.get(), 0, cmd);
+        is_paused = false;
+        changed = true;
+      }
+    }
+    if (changed && on_state_change) {
+      on_state_change();
     }
   }
 
   void togglePlayPause() {
-    std::lock_guard<std::mutex> lock(player_mutex);
-    if (is_paused) {
-      const char *cmd[] = {"cycle", "pause", NULL};
-      mpv_command_async(mpv.get(), 0, cmd);
-      is_paused = false;
-    } else {
-      const char *cmd[] = {"cycle", "pause", NULL};
-      mpv_command_async(mpv.get(), 0, cmd);
-      is_paused = !is_paused;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(player_mutex);
+      if (is_loaded) {
+        const char *cmd[] = {"cycle", "pause", NULL};
+        mpv_command_async(mpv.get(), 0, cmd);
+        is_paused = !is_paused;
+        changed = true;
+      }
     }
-
+    if (changed && on_state_change) {
+      on_state_change();
+    }
   }
 
   std::string get_current_track() const {
@@ -504,13 +520,18 @@ public:
   }
 
   void stop() {
-    std::lock_guard<std::mutex> lock(player_mutex);
-    const char *cmd[] = {"stop", NULL};
-    mpv_command_async(mpv.get(), 0, cmd);
-    is_loaded = false;
-    is_playing = false;
-    is_paused = false;
-    current_playlist_index = -1;
+    {
+      std::lock_guard<std::mutex> lock(player_mutex);
+      const char *cmd[] = {"stop", NULL};
+      mpv_command_async(mpv.get(), 0, cmd);
+      is_loaded = false;
+      is_playing = false;
+      is_paused = false;
+      current_playlist_index = -1;
+    }
+    if (on_state_change) {
+      on_state_change();
+    }
   }
 
   bool download_track(const std::string &url, const std::string path,

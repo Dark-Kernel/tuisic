@@ -25,6 +25,7 @@ First app of its kind, It let's you search and play online songs from cli hassle
 - Support for [Discord Rich Presence](https://discord.com/developers/docs/topics/gateway#activity-object)
 - Lyrics support (BETA)
 - Local music library playback
+- macOS Menu Bar Tray & Control Center (Now Playing) integration
 
 When `Local Music` is selected from the playlist menu, Tuisic scans the path
 configured under `local_music.path` recursively. The default is `~/Music`,
@@ -54,6 +55,12 @@ between at any time. For example:
 | `,` | seek backward |
 | `m` | mute |
 | `L` | Toggle lyrics |
+
+### macOS Menu Bar & Control Center
+On macOS, `tuisic` adds a status item (`🎵 ▶` / `🎵 ⏸`) to the system menu bar and integrates with the macOS **Control Center Now Playing** widget and media keys:
+- **Left-click** on the menu bar icon: Pause / Resume playback
+- **Right-click** (or `Ctrl` + click) on the menu bar icon: Skip to next song
+- **Control Center / Media Keys**: Displays current song title, artist, and progress bar, with support for Play/Pause, Next, Previous, and scrubbing.
 
 
 
