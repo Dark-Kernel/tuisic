@@ -306,7 +306,11 @@ public:
   }
 
   bool get_subtitle_enabled() const {
-    return get_bool_value("player", "subtitle_enabled", false);
+    return get_bool_value("player", "subtitle_enabled", true);
+  }
+
+  bool get_repeat_enabled() const {
+    return get_bool_value("player", "repeat_enabled", false);
   }
 
   int get_volume() const { return get_int_value("player", "volume", 100); }

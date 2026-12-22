@@ -105,7 +105,11 @@ private:
   }
 
 public:
-  MusicPlayer() : lyrics_fetcher(std::make_unique<tuisic::LyricsFetcher>()) {
+  MusicPlayer()
+      : config(std::make_shared<Config>()),
+        lyrics_fetcher(std::make_unique<tuisic::LyricsFetcher>()) {
+    subtitles_enabled = config->get_subtitle_enabled();
+
     // Create MPV handle with error checking
     mpv.reset(mpv_create());
     if (!mpv) {
@@ -116,16 +120,15 @@ public:
     // Configure MPV options from config
     const std::vector<std::pair<std::string, std::string>> mpv_options = {
         {"video", "no"},
-        {"audio-display", "no"}, 
+        {"audio-display", "no"},
         {"terminal", "no"},
-        {"quiet", "yes"}, 
-        {"sub-auto", "fuzzy"},   
-        {"sub-codepage", "UTF-8"}
-    };
+        {"quiet", "yes"},
+        {"sub-auto", "fuzzy"},
+        {"sub-codepage", "UTF-8"}};
 
     for (const auto &[option, default_value] : mpv_options) {
-      // For now use defaults, but this allows easy config integration later
-      if (mpv_set_option_string(mpv.get(), option.c_str(), default_value.c_str()) < 0) {
+      std::string val = config->get_mpv_option(option, default_value);
+      if (mpv_set_option_string(mpv.get(), option.c_str(), val.c_str()) < 0) {
         log_error("Failed to set option: " + option);
       }
     }
@@ -162,15 +165,10 @@ public:
     mpv_observe_property(mpv.get(), 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv.get(), 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv.get(), 0, "sub-text", MPV_FORMAT_STRING);
-    // Set audio output based on platform
-#ifdef _WIN32
-    mpv_set_option_string(mpv.get(), "ao", "wasapi");
-#elif defined(__APPLE__)
-    mpv_set_option_string(mpv.get(), "ao", "coreaudio");
-#else
-    mpv_set_option_string(mpv.get(), "ao", "pulse");
-#endif
 
+    // Set audio output from config (defaults to platform-specific output)
+    std::string ao = config->get_audio_output();
+    mpv_set_option_string(mpv.get(), "ao", ao.c_str());
 
     mpv_set_property_string(mpv.get(), "sid", "1");
     mpv_request_event(mpv.get(), MPV_EVENT_TICK, true);
@@ -179,6 +177,13 @@ public:
     if (mpv_initialize(mpv.get()) < 0) {
       log_error("MPV initialization failed");
       throw std::runtime_error("MPV initialization failed");
+    }
+
+    // Apply initial volume and repeat state from config.json
+    int64_t initial_vol = std::clamp(config->get_volume(), 0, 100);
+    mpv_set_property(mpv.get(), "volume", MPV_FORMAT_INT64, &initial_vol);
+    if (config->get_repeat_enabled()) {
+      mpv_set_property_string(mpv.get(), "loop-file", "inf");
     }
 
     // Start event handling thread

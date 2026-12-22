@@ -19,18 +19,52 @@ class Saavn {
             std::vector<Track> tracks;
             rapidjson::Document doc;
             doc.Parse(json.c_str());
-            for(const auto &result : doc.GetArray()){
-                Track track;
-                track.name = result["title"].GetString();
-                track.coverImage = result["image"].GetString();
-                track.id = result["id"].GetString();
-                track.url = result["perma_url"].GetString();
-                track.artist = result["more_info"]["artistMap"]["primary_artists"][0]["name"].GetString();
-                track.source = "saavn";
-                track.language = result["language"].GetString();
-                tracks.push_back(track);
+            if (doc.HasParseError() || !doc.IsArray()) {
+                return tracks;
             }
-            // std::cout << "NEXT TRACKS \n" << tracks[0].name << std::endl;
+            for(const auto &result : doc.GetArray()){
+                if (!result.IsObject()) continue;
+                Track track;
+                if (result.HasMember("title") && result["title"].IsString()) {
+                    track.name = result["title"].GetString();
+                }
+                if (result.HasMember("image") && result["image"].IsString()) {
+                    track.coverImage = result["image"].GetString();
+                }
+                if (result.HasMember("id") && result["id"].IsString()) {
+                    track.id = result["id"].GetString();
+                }
+                if (result.HasMember("perma_url") && result["perma_url"].IsString()) {
+                    track.url = result["perma_url"].GetString();
+                }
+                if (result.HasMember("more_info") && result["more_info"].IsObject() &&
+                    result["more_info"].HasMember("artistMap") &&
+                    result["more_info"]["artistMap"].IsObject()) {
+                    const auto &artistMap = result["more_info"]["artistMap"];
+                    if (artistMap.HasMember("primary_artists") &&
+                        artistMap["primary_artists"].IsArray() &&
+                        !artistMap["primary_artists"].Empty() &&
+                        artistMap["primary_artists"][0].IsObject() &&
+                        artistMap["primary_artists"][0].HasMember("name") &&
+                        artistMap["primary_artists"][0]["name"].IsString()) {
+                        track.artist = artistMap["primary_artists"][0]["name"].GetString();
+                    } else if (artistMap.HasMember("artists") &&
+                               artistMap["artists"].IsArray() &&
+                               !artistMap["artists"].Empty() &&
+                               artistMap["artists"][0].IsObject() &&
+                               artistMap["artists"][0].HasMember("name") &&
+                               artistMap["artists"][0]["name"].IsString()) {
+                        track.artist = artistMap["artists"][0]["name"].GetString();
+                    }
+                }
+                track.source = "saavn";
+                if (result.HasMember("language") && result["language"].IsString()) {
+                    track.language = result["language"].GetString();
+                }
+                if (!track.url.empty()) {
+                    tracks.push_back(track);
+                }
+            }
             return tracks;
         }
 
@@ -38,15 +72,51 @@ class Saavn {
             std::vector<Track> tracks;
             rapidjson::Document doc;
             doc.Parse(json.c_str());
+            if (doc.HasParseError() || !doc.IsArray()) {
+                return tracks;
+            }
             for(const auto &result : doc.GetArray()){
+                if (!result.IsObject()) continue;
                 Track track;
-                track.name = result["title"].GetString();
-                track.coverImage = result["image"].GetString();
-                track.url = result["perma_url"].GetString();
-                track.artist = result["more_info"]["artistMap"]["artists"][0]["name"].GetString();
+                if (result.HasMember("id") && result["id"].IsString()) {
+                    track.id = result["id"].GetString();
+                }
+                if (result.HasMember("title") && result["title"].IsString()) {
+                    track.name = result["title"].GetString();
+                }
+                if (result.HasMember("image") && result["image"].IsString()) {
+                    track.coverImage = result["image"].GetString();
+                }
+                if (result.HasMember("perma_url") && result["perma_url"].IsString()) {
+                    track.url = result["perma_url"].GetString();
+                }
+                if (result.HasMember("more_info") && result["more_info"].IsObject() &&
+                    result["more_info"].HasMember("artistMap") &&
+                    result["more_info"]["artistMap"].IsObject()) {
+                    const auto &artistMap = result["more_info"]["artistMap"];
+                    if (artistMap.HasMember("artists") &&
+                        artistMap["artists"].IsArray() &&
+                        !artistMap["artists"].Empty() &&
+                        artistMap["artists"][0].IsObject() &&
+                        artistMap["artists"][0].HasMember("name") &&
+                        artistMap["artists"][0]["name"].IsString()) {
+                        track.artist = artistMap["artists"][0]["name"].GetString();
+                    } else if (artistMap.HasMember("primary_artists") &&
+                               artistMap["primary_artists"].IsArray() &&
+                               !artistMap["primary_artists"].Empty() &&
+                               artistMap["primary_artists"][0].IsObject() &&
+                               artistMap["primary_artists"][0].HasMember("name") &&
+                               artistMap["primary_artists"][0]["name"].IsString()) {
+                        track.artist = artistMap["primary_artists"][0]["name"].GetString();
+                    }
+                }
                 track.source = "saavn";
-                track.language = result["language"].GetString();
-                tracks.push_back(track);
+                if (result.HasMember("language") && result["language"].IsString()) {
+                    track.language = result["language"].GetString();
+                }
+                if (!track.url.empty()) {
+                    tracks.push_back(track);
+                }
             }
             return tracks;
         }
@@ -143,7 +213,7 @@ class Saavn {
         }
 
         std::vector<Track> fetch_trending(std::string language = "english") {
-            std::string url = "https://www.jiosaavn.com/api.php?__call=content.getTrending&api_version=4&_format=json&_marker=0&ctx=web6dot0&entity_type=album&entity_language=" + language;
+            std::string url = "https://www.jiosaavn.com/api.php?__call=content.getTrending&api_version=4&_format=json&_marker=0&ctx=web6dot0&entity_type=song&entity_language=" + language;
             std::string readBuffer = make_request(url);
             return extractTrendingTracks(readBuffer);
         }
@@ -154,21 +224,22 @@ class Saavn {
                 throw std::runtime_error("CURL initialization failed.");
             }
 
-            std::string url = "https://www.jiosaavn.com/api.php?__call=reco.getreco&api_version=4&_format=json&_marker=0&ctx=web6dot0&pid=" + std::string(curl_easy_escape(curl, id.c_str(), id.length()));
-            // std::cout << "[NEXT TRACK]:  " << url << std::endl;
-            curl_easy_cleanup(curl);
+            char *escaped_id = curl_easy_escape(curl, id.c_str(), id.length());
+            std::string url = "https://www.jiosaavn.com/api.php?__call=reco.getreco&api_version=4&_format=json&_marker=0&ctx=web6dot0&pid=" + std::string(escaped_id ? escaped_id : "");
+            if (escaped_id) curl_free(escaped_id);
             std::string readBuffer = make_request(url);
-            // std::cout << readBuffer  << readBuffer.size()<< std::endl;
+            auto next = extractNextTracks(readBuffer);
 
-            if(readBuffer.size() == 2) {
-                // std::cout << "in fi";
-                // std::cout << "[TRENDING] ====== No next track found" << std::endl;
-                std::string url = "https://www.jiosaavn.com/api.php?__call=content.getTrending&api_version=4&_format=json&_marker=0&ctx=web6dot0&entity_type=song&entity_language=" + std::string(curl_easy_escape(curl, language.c_str(), language.length()));
+            if (next.empty()) {
+                char *escaped_lang = curl_easy_escape(curl, language.c_str(), language.length());
+                std::string fallback_url = "https://www.jiosaavn.com/api.php?__call=content.getTrending&api_version=4&_format=json&_marker=0&ctx=web6dot0&entity_type=song&entity_language=" + std::string(escaped_lang ? escaped_lang : "english");
+                if (escaped_lang) curl_free(escaped_lang);
                 curl_easy_cleanup(curl);
-                std::string readBuffer = make_request(url);
-                return extractTrendingTracks(readBuffer);
+                std::string fallbackBuffer = make_request(fallback_url);
+                return extractTrendingTracks(fallbackBuffer);
             }
-            return extractNextTracks(readBuffer);
+            curl_easy_cleanup(curl);
+            return next;
         }
 
 

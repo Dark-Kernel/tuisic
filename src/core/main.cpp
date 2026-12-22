@@ -518,8 +518,8 @@ int main(int argc, char *argv[]) {
 #endif
 
   // Direct CLI Daemon Mode:
-  //   tuisic --daemon               (or -d: plays last recent track or trending/local)
-  //   tuisic --daemon "query"       (or -d "query": searches and plays in background)
+  //   tuisic --daemon               (or -d: plays first track in trending/recent/local list)
+  //   tuisic --daemon "query"       (or -d "query": searches and plays first result in background)
   //   tuisic --daemon --local       (or -d --local: plays local music in background)
   if (argc >= 2 && argc < 6 &&
       (std::string(argv[1]) == "--daemon" || std::string(argv[1]) == "-d")) {
@@ -536,7 +536,6 @@ int main(int argc, char *argv[]) {
     }
 
     Track chosen_track;
-    bool use_local_playlist = false;
 
     if (query_arg == "--local" || query_arg == "-l" || query_arg == "local") {
       auto local_tracks = discover_local_tracks(config->get_local_music_path());
@@ -547,7 +546,6 @@ int main(int argc, char *argv[]) {
       }
       chosen_track = local_tracks[0];
       chosen_track.id = "--local";
-      use_local_playlist = true;
     } else if (!query_arg.empty()) {
       auto results = saavn.fetch_tracks(query_arg);
       if (results.empty()) {
@@ -559,22 +557,22 @@ int main(int argc, char *argv[]) {
       }
       chosen_track = results[0];
     } else {
-      loadData(recently_played, favorite_tracks);
-      if (!recently_played.empty()) {
-        chosen_track = recently_played.back();
-      } else if (!favorite_tracks.empty()) {
-        chosen_track = favorite_tracks.back();
+      // Pick the first track in the list (trending -> recently played -> favorites -> local)
+      auto trending = saavn.fetch_trending();
+      if (!trending.empty()) {
+        chosen_track = trending[0];
       } else {
-        auto trending = saavn.fetch_trending();
-        if (!trending.empty()) {
-          chosen_track = trending[0];
+        loadData(recently_played, favorite_tracks);
+        if (!recently_played.empty()) {
+          chosen_track = recently_played.front();
+        } else if (!favorite_tracks.empty()) {
+          chosen_track = favorite_tracks.front();
         } else {
           auto local_tracks =
               discover_local_tracks(config->get_local_music_path());
           if (!local_tracks.empty()) {
             chosen_track = local_tracks[0];
             chosen_track.id = "--local";
-            use_local_playlist = true;
           }
         }
       }
@@ -586,13 +584,14 @@ int main(int argc, char *argv[]) {
     }
 
     std::cout << "🎵 Starting tuisic daemon: " << chosen_track.name << " — "
-              << chosen_track.artist << "\n"
+              << chosen_track.artist << " (volume: " << config->get_volume()
+              << "%)\n"
               << "   Stop anytime with: tuisic --stop-daemon" << std::endl;
     notifications::send("Daemon playing: " + chosen_track.name + " - " +
                         chosen_track.artist);
 
-    // Stop any previous daemon before spawning a new one
-    system("pkill -f 'tuisic --daemon' >/dev/null 2>&1");
+    // Stop any previous background daemon worker before spawning a new one
+    system("pkill -f 'tuisic --daemon-worker' >/dev/null 2>&1");
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -612,7 +611,7 @@ int main(int argc, char *argv[]) {
       }
       char *daemon_args[] = {
           argv[0],
-          const_cast<char *>("--daemon"),
+          const_cast<char *>("--daemon-worker"),
           const_cast<char *>(chosen_track.id.c_str()),
           const_cast<char *>(chosen_track.name.c_str()),
           const_cast<char *>(chosen_track.artist.c_str()),
@@ -625,11 +624,14 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  if (argc >= 6 && std::string(argv[1]) == "--daemon") {
+  if (argc >= 6 &&
+      (std::string(argv[1]) == "--daemon-worker" ||
+       std::string(argv[1]) == "--daemon")) {
     curl_global_init(CURL_GLOBAL_ALL);
     auto config = std::make_shared<Config>();
     notifications::init(config.get());
     auto player = std::make_shared<MusicPlayer>();
+    player->set_volume(config->get_volume());
     std::string current_track_id = argv[2];
     std::string current_track_name = argv[3];
     std::string current_track_artist = argv[4];
@@ -645,12 +647,20 @@ int main(int argc, char *argv[]) {
       } catch (...) {
       }
     }
+    if (next_tracks.empty() && current_track_id != "--local") {
+      try {
+        next_tracks = saavn.fetch_trending();
+      } catch (...) {
+      }
+    }
     std::vector<std::string> next_track_urls;
     if (current_track_id != "--local") {
       next_track_urls.push_back(current_track_url);
     }
     for (const auto &track : next_tracks) {
-      next_track_urls.push_back(track.url);
+      if (track.url != current_track_url) {
+        next_track_urls.push_back(track.url);
+      }
     }
     player->create_playlist(next_track_urls);
     Track current_track_obj{current_track_name, current_track_artist,
@@ -658,6 +668,12 @@ int main(int argc, char *argv[]) {
                             current_track_id == "--local" ? "local" : "saavn",
                             current_track_cover, ""};
     if (current_track_id != "--local") {
+      next_tracks.erase(
+          std::remove_if(next_tracks.begin(), next_tracks.end(),
+                         [&](const Track &t) {
+                           return t.url == current_track_url;
+                         }),
+          next_tracks.end());
       next_tracks.insert(next_tracks.begin(), current_track_obj);
     }
     player->play(current_track_obj);
@@ -1005,8 +1021,9 @@ int main(int argc, char *argv[]) {
   // for progress
   int progress = 0;
 
-  // Volume control
-  int volume = 100;
+  // Volume control (initialized from config.json)
+  int volume = config->get_volume();
+  player->set_volume(volume);
 
   // std::vector<Element> trending_elements;
   // std::thread trending_thread([&]() {
@@ -1917,12 +1934,12 @@ int main(int argc, char *argv[]) {
             return true;
           }
           if (event == Event::Character('m')) { // Mute toggle
-            static int previous_volume = 100;
+            static int previous_volume = config->get_volume();
             if (volume > 0) {
               previous_volume = volume;
               volume = 0;
             } else {
-              volume = previous_volume;
+              volume = previous_volume > 0 ? previous_volume : 100;
             }
             player->set_volume(volume);
             screen.PostEvent(Event::Custom);
@@ -1931,18 +1948,6 @@ int main(int argc, char *argv[]) {
 
           if (event == Event::Character('w')) { // Daemon mode
             std::string url = player->get_current_track();
-            if (url.empty() && !track_data.empty() && selected >= 0 &&
-                selected < static_cast<int>(track_data.size())) {
-              url = track_data[selected].url;
-              current_track = track_data[selected].name;
-              current_artist = track_data[selected].artist;
-              current_cover = track_data[selected].coverImage;
-            }
-            if (url.empty()) {
-              notifications::send("Play or select a track first to start daemon mode");
-              return true;
-            }
-
             std::string track_id = "";
             if (!next_tracks.empty() && current_track_index >= 0 &&
                 current_track_index < static_cast<int>(next_tracks.size())) {
@@ -1952,14 +1957,45 @@ int main(int argc, char *argv[]) {
               track_id = track_data[selected].id;
             }
 
+            if (url.empty()) {
+              if (!track_data.empty()) {
+                int idx = (selected >= 0 &&
+                           selected < static_cast<int>(track_data.size()))
+                              ? selected
+                              : 0;
+                url = track_data[idx].url;
+                current_track = track_data[idx].name;
+                current_artist = track_data[idx].artist;
+                current_cover = track_data[idx].coverImage;
+                track_id = track_data[idx].source == "local"
+                               ? "--local"
+                               : track_data[idx].id;
+              } else if (!trending_tracks.empty()) {
+                int idx = (selected_trending >= 0 &&
+                           selected_trending <
+                               static_cast<int>(trending_tracks.size()))
+                              ? selected_trending
+                              : 0;
+                url = trending_tracks[idx].url;
+                current_track = trending_tracks[idx].name;
+                current_artist = trending_tracks[idx].artist;
+                current_cover = trending_tracks[idx].coverImage;
+                track_id = trending_tracks[idx].id;
+              }
+            }
+            if (url.empty()) {
+              notifications::send("No tracks available to start daemon mode");
+              return true;
+            }
+
             std::string cover = get_current_cover();
             daemon_mode_active = true;
             notifications::send("Starting daemon: " + current_track);
             saveData(recently_played, favorite_tracks);
             player->stop();
 
-            // Stop any previous daemon before spawning a new one
-            system("pkill -f 'tuisic --daemon' >/dev/null 2>&1");
+            // Stop any previous daemon worker before spawning a new one
+            system("pkill -f 'tuisic --daemon-worker' >/dev/null 2>&1");
 
             pid_t pid = fork();
             if (pid == 0) {
@@ -1975,7 +2011,7 @@ int main(int argc, char *argv[]) {
               }
               char *daemon_args[] = {
                   argv[0],
-                  const_cast<char *>("--daemon"),
+                  const_cast<char *>("--daemon-worker"),
                   const_cast<char *>(track_id.c_str()),
                   const_cast<char *>(current_track.c_str()),
                   const_cast<char *>(current_artist.c_str()),
