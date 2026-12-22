@@ -57,7 +57,7 @@ jobs:
           # Detect Homebrew prefix (Apple Silicon uses /opt/homebrew, Intel uses /usr/local)
           BREW_PREFIX=$(brew --prefix)
           echo "HOMEBREW_PREFIX=${BREW_PREFIX}" >> $GITHUB_ENV
-          echo "PKG_CONFIG_PATH=${BREW_PREFIX}/lib/pkgconfig:${BREW_PREFIX}/opt/curl/lib/pkgconfig:${BREW_PREFIX}/opt/fmt/lib/pkgconfig" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=${BREW_PREFIX}/lib/pkgconfig:${BREW_PREFIX}/opt/curl/lib/pkgconfig:${BREW_PREFIX}/opt/fmt/lib/pkgconfig:${BREW_PREFIX}/opt/libarchive/lib/pkgconfig" >> $GITHUB_ENV
           echo "CMAKE_PREFIX_PATH=${BREW_PREFIX}" >> $GITHUB_ENV
           echo "LDFLAGS=-L${BREW_PREFIX}/lib" >> $GITHUB_ENV
           echo "CPPFLAGS=-I${BREW_PREFIX}/include" >> $GITHUB_ENV
